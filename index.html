@@ -463,8 +463,29 @@
 <script>
 // Carregamento confiável: se algum módulo não chegar (rede instável, servidor recusando conexões),
 // o jogo não fica pela metade. Recarrega sozinho até 2 vezes e depois oferece "Tentar de novo".
-window.__boot = { falhas: [], ok: false };
+window.__boot = { falhas: [], ok: false, erro: false };
 addEventListener("error", function (e) { var t = e.target; if (t && t.tagName === "SCRIPT" && t.src) window.__boot.falhas.push(t.src.split("/").pop()); }, true);
+// Lote 1 (02/12/2026): erro antes da abertura terminar = abertura falhou; o save não é regravado ao sair (01-estado)
+addEventListener("error", function (e) { var t = e.target; if (!window.__boot.ok && (e.message || (t && t.tagName === "SCRIPT"))) window.__boot.erro = true; }, true);
+// Lote 1: navegador que bloqueia o armazenamento (cookies/dados de sites desligados, alguns navegadores de apps).
+// sessionStorage bloqueado: guarda a escolha do modo em window.name (vale só nesta aba, como o sessionStorage).
+// localStorage bloqueado: o jogo roda com uma cópia na memória e avisa que o progresso desta sessão não será salvo.
+window.__arm = { local: "ok", sessao: "ok" };
+(function () {
+  function acessivel(n) { try { var s = window[n]; s.getItem("mercadinho-teste"); return true; } catch (e) { return false; } }
+  function memoria(ler, gravar) {
+    var d = ler() || {};
+    function g() { try { gravar(d); } catch (e) {} }
+    return { getItem: function (k) { return Object.prototype.hasOwnProperty.call(d, k) ? d[k] : null; }, setItem: function (k, v) { d[k] = String(v); g(); },
+      removeItem: function (k) { delete d[k]; g(); }, clear: function () { d = {}; g(); }, key: function (i) { return Object.keys(d)[i] || null; },
+      get length() { return Object.keys(d).length; } };
+  }
+  var PFX = "mercadinho-sessao:";
+  function lerNome() { try { return window.name.indexOf(PFX) === 0 ? JSON.parse(window.name.slice(PFX.length)) : null; } catch (e) { return null; } }
+  function trocar(n, obj) { try { Object.defineProperty(window, n, { value: obj, configurable: true, writable: true }); return window[n] === obj; } catch (e) { return false; } }
+  if (!acessivel("sessionStorage")) window.__arm.sessao = trocar("sessionStorage", memoria(lerNome, function (d) { window.name = PFX + JSON.stringify(d); })) ? "janela" : "sem";
+  if (!acessivel("localStorage")) window.__arm.local = trocar("localStorage", memoria(function () { return null; }, function () {})) ? "memoria" : "sem";
+})();
 // 1.3: últimos erros de script, para o "Relatar problema" (só mensagem e local, nada digitado pelo jogador)
 window.__erros = [];
 function __regErro(m, p) { try { window.__erros.push({ t: Date.now(), m: String(m).slice(0, 180), p: p ? String(p).slice(0, 1500) : "" }); if (window.__erros.length > 8) window.__erros.shift(); } catch (x) {} }
@@ -473,6 +494,13 @@ addEventListener("error", function (e) { if (e.message) __regErro(e.message + " 
 addEventListener("unhandledrejection", function (e) { __regErro("promessa: " + (e.reason && e.reason.message || e.reason), e.reason && e.reason.stack); });
 addEventListener("load", function () {
   if (window.__boot.ok) return;
+  // Lote 1: sem nenhum armazenamento utilizável, recarregar não resolve; mensagem clara e sem ciclo de "Tentar de novo"
+  if (window.__arm.local === "sem" || window.__arm.sessao === "sem") {
+    var b = document.createElement("div");
+    b.style.cssText = "position:fixed;inset:0;z-index:99;display:grid;place-items:center;background:#1f4d3a;color:#fff;font:700 16px system-ui;text-align:center;padding:24px";
+    b.innerHTML = "<div><p>Este navegador bloqueou o armazenamento de dados, e o jogo precisa dele para funcionar.</p><p style=\"font-weight:400\">Abra o link no Chrome ou no Safari (fora do navegador do WhatsApp ou de outro app) ou permita cookies e dados de sites nas configurações do navegador.</p></div>";
+    document.body.appendChild(b); return;
+  }
   var n = 0; try { n = +(sessionStorage.getItem("mercadinho-recarga") || 0); } catch (e) {}
   if (n < 2) { try { sessionStorage.setItem("mercadinho-recarga", String(n + 1)); } catch (e) {} location.reload(); return; }
   var d = document.createElement("div");
@@ -1382,7 +1410,35 @@ function freshState() {
 }
 function freshParkDay() { return { fees: 0, cars: 0, lostFull: 0, lostPrice: 0 }; }
 // older saves have no parking: fill in the new fields without touching the rest of the progress
+// Lote 1 (02/12/2026): um número inválido no save (null, NaN, Infinity, texto) travava a abertura para sempre.
+// Só o campo afetado volta ao valor padrão do jogo; valores válidos (inclusive saldo zero ou negativo) ficam.
+function sanearNumeros(alvo, padrao, rota, lista) {
+  if (!alvo || typeof alvo !== "object" || !padrao) return;
+  for (const k in padrao) {
+    const p = padrao[k], v = alvo[k];
+    if (typeof p === "number") { if (k in alvo && (typeof v !== "number" || !Number.isFinite(v))) { alvo[k] = p; lista.push(rota + k); } }
+    else if (p && typeof p === "object" && !Array.isArray(p) && v && typeof v === "object") sanearNumeros(v, p, rota + k + ".", lista);
+  }
+}
+function sanearSave() {
+  const f = freshState(), lista = [];
+  ["money", "day", "dayT", "rep", "tier", "branches", "earned", "served", "cashiers", "cashLvl", "whLvl", "adsLvl", "mgrLvl", "avgNet", "lastSeen", "streak"].forEach(k => {
+    if (!(k in S)) return; const v = S[k];
+    if (typeof v !== "number" || !Number.isFinite(v)) { S[k] = f[k]; lista.push(k); }
+  });
+  sanearNumeros(S.gear, f.gear, "gear.", lista);
+  sanearNumeros(S.park, f.park, "park.", lista);
+  if (S.today) sanearNumeros(S.today, f.today, "today.", lista);
+  const modelo = f.sec[Object.keys(f.sec)[0]];
+  if (S.sec && modelo) for (const id in S.sec) sanearNumeros(S.sec[id], f.sec[id] || modelo, "sec." + id + ".", lista);
+  if (lista.length) {
+    window.__camposRecuperados = lista;
+    try { console.warn("Mercadinho: campos do save recuperados", lista); } catch (e) {}
+    if (typeof __regErro === "function") __regErro("save: campos inválidos recuperados: " + lista.join(", "));
+  }
+}
 function migrate() {
+  sanearSave();
   const f = freshState();
   S.park = Object.assign(f.park, S.park || {});
   S.park.lots = Object.assign({ park0: true }, S.park.lots || {}); S.park.intro = S.park.intro || {};
@@ -1401,6 +1457,7 @@ migrate();
 function save() {
   if (!SAVE_KEY) return;                               // menu: nada é salvo
   if (window.__semSalvar) return;                      // trapaça "recomeçar capítulo": a loja apagada não volta
+  if (window.__boot && window.__boot.erro) return;     // Lote 1: abertura falhou; sair da página não regrava um estado ruim por cima do save
   S.lastSeen = Date.now();
   try {
     // carreira: grava só a loja aberta, e só se ela ainda é a loja ativa (uma troca já gravada não é desfeita)
@@ -2590,7 +2647,7 @@ let CFG = null;
 const novaFase = () => ({ dia: { t: 0, vazio: 0, vs: {}, promoVazio: 0, vend: {} }, bons: 0, nets: [], margens: [], hist: [], concluida: false, promo: null, promosOk: 0, promosFeitas: 0 });
 // estado dos fornecedores de uma loja (capítulo 3; regras em 06c)
 function fornNovo() { return { pedidos: [], recebidos: { ligeira: 0, serra: 0 }, auto: true, seq: 1, hist: [], recusas: 0 }; }
-function gravarCarreira() { try { localStorage.setItem(CHAVE_CARREIRA, JSON.stringify(CARREIRA)); } catch (e) {} }
+function gravarCarreira() { if (window.__boot && window.__boot.erro) return; try { localStorage.setItem(CHAVE_CARREIRA, JSON.stringify(CARREIRA)); } catch (e) {} }
 
 // ---------- início da sessão de carreira ----------
 // introFasePendente: loja nova do capítulo atual (mostra a introdução)
@@ -12454,6 +12511,14 @@ function erroNoLaco(parte, e) {
   if (parte === "draw" || parte === "banner") { try { for (let i = 0; i < 32; i++) ctx.restore(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; } catch (x) {} }
 }
 function seguroNoLaco(parte, f, a) { try { f(a); } catch (e) { erroNoLaco(parte, e); } }
+// Lote 1 (02/12/2026): um erro no painel do topo não derruba a abertura; fica registrado e o jogador recebe um aviso claro (uma vez)
+let avisoHudErro = false;
+function hudSeguro() {
+  try { hud(); } catch (e) {
+    erroNoLaco("hud", e); if (typeof __regErro === "function") __regErro("hud: " + (e && e.message || e), e && e.stack);
+    if (!avisoHudErro) { avisoHudErro = true; try { toast("Parte do painel do topo não pôde ser mostrada. Seu progresso continua salvo; se repetir, use Relatar problema nas Configurações."); } catch (x) {} }
+  }
+}
 function tarefasDoDia() { const before = S.tasks && S.tasks.date; ensureTasks(); if (S.tasks.date !== before) { lastSig = ""; toast("Novas tarefas do dia chegaram!"); } }
 function frame(nowMs) {
   try {
@@ -12461,7 +12526,7 @@ function frame(nowMs) {
     seguroNoLaco("update", update, dt); seguroNoLaco("fx", updateFx, dt); seguroNoLaco("carros", updateCars, dt); seguroNoLaco("cidade", updateCidade, dt);
     seguroNoLaco("camera", stepCam, dt); seguroNoLaco("draw", draw); seguroNoLaco("banner", drawBanner, dt); seguroNoLaco("dinheiro", tickMoney, dt);
     hudT += dt; saveT += dt; dayCheckT += dt;
-    if (hudT > 0.25) { hudT = 0; seguroNoLaco("hud", hud); }
+    if (hudT > 0.25) { hudT = 0; hudSeguro(); }
     if (saveT > 5) { saveT = 0; seguroNoLaco("save", save); }
     if (dayCheckT > 30) { dayCheckT = 0; seguroNoLaco("tarefas", tarefasDoDia); }
   } finally { requestAnimationFrame(frame); }
@@ -12491,7 +12556,7 @@ document.addEventListener("visibilitychange", () => {
   else { last = performance.now(); const o = offlineProgress(); if (o && o.days > 0) welcomeBack(o); save(); }
 });
 iniciarCarreira();
-relayout(); fitCanvas(); measureHudBox(); syncWorkers(); resetGear(); ensureTasks(); hud();
+relayout(); fitCanvas(); measureHudBox(); syncWorkers(); resetGear(); ensureTasks(); hudSeguro();
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { measureHudBox(); });
 if (MODO === "menu") { paused = true; mostrarMenu(); }
 else {
@@ -12528,6 +12593,14 @@ else {
 if (NA_CARREIRA) { const b = document.querySelector('[data-tab="expand"]'); if (b && b.lastChild) b.lastChild.textContent = "Carreira"; }
 requestAnimationFrame(frame);
 window.__boot.ok = true; try { sessionStorage.removeItem("mercadinho-recarga"); } catch (e) {}
+// Lote 1 (02/12/2026): navegador sem localStorage (index.html troca por uma cópia na memória): avisa uma vez por aba
+if (window.__arm && window.__arm.local === "memoria" && sessionStorage.getItem("mercadinho-aviso-armazenamento") !== "1") {
+  try { sessionStorage.setItem("mercadinho-aviso-armazenamento", "1"); } catch (e) {}
+  const avisarArm = () => { showModal(`<h2>⚠️ Progresso não será salvo</h2><p>Este navegador bloqueou o armazenamento de dados. Você pode jogar, mas <b>o progresso desta sessão não será salvo</b> quando a página fechar.</p>
+    <p class="note">Para salvar, abra o link no Chrome ou no Safari (fora do navegador do WhatsApp ou de outro app) ou permita cookies e dados de sites nas configurações do navegador.</p>
+    <button class="btn" id="okArm">Entendi</button>`); document.getElementById("okArm").onclick = hideModal; };
+  if (document.getElementById("modal").hidden) avisarArm(); else filaModal.push(avisarArm);
+}
 // Hooks for automated balance and interface tests
 window.__game = { get S() { return S; }, update, customers, workers, pending, station, piles, actions, doAction, restart, bills, tierReqs, ensureTasks, offlineProgress,
   get paused() { return paused; }, cam, ui, select, openSheet, closeSheet, toWorld, toScreen, bRect, recenter, camLimits, get SHELVES() { return SHELVES; }, get LANES() { return LANES; },
